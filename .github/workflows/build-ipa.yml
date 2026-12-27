@@ -1,0 +1,75 @@
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    name: Build Reloc (Release, unsigned IPA)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # 可选：从仓库 Secrets 注入 MFi-v3 凭据（仓库本身不含这两个文件）。
+      # 未配置时构建仍会成功，但生成的 App 缺少 MFi 凭据，无法完成外设鉴权。
+      - name: Inject MFi credentials (optional)
+        env:
+          MFI_CERT_P7B_B64: ${{ secrets.MFI_CERT_P7B_B64 }}
+          MFI_IDENTITY_PK8_B64: ${{ secrets.MFI_IDENTITY_PK8_B64 }}
+        run: |
+          mkdir -p Reloc/Resources/MFi
+          if [ -n "${MFI_CERT_P7B_B64}" ] && [ -n "${MFI_IDENTITY_PK8_B64}" ]; then
+            python3 -c "import base64,os; [open(p,'wb').write(base64.b64decode(os.environ[e].strip())) for e,p in [('MFI_CERT_P7B_B64','Reloc/Resources/MFi/certificate.p7b'),('MFI_IDENTITY_PK8_B64','Reloc/Resources/MFi/identity.pk8')]]; print('MFi credentials written')"
+            ls -la Reloc/Resources/MFi
+          else
+            echo "::warning::MFI_CERT_P7B_B64 / MFI_IDENTITY_PK8_B64 secrets 未配置：App 将缺少 MFi-v3 凭据，装上后无法完成外设鉴权。"
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (Release, no codesign)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Reloc.app"
+          test -d "$APP_PATH" || { echo "Reloc.app not found"; exit 1; }
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/Reloc.app
+          ( cd build && zip -qr Reloc.ipa Payload )
+          ls -lh build/Reloc.ipa
+          echo "--- bundle contents (top level) ---"
+          ls -la build/Payload/Reloc.app | head -40
+          echo "--- MFi resources check ---"
+          ls -la build/Payload/Reloc.app/MFi 2>/dev/null || echo "no MFi folder in bundle (secrets 未配置?)"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-unsigned-ipa
+          path: build/Reloc.ipa
+          if-no-files-found: error
+          retention-days: 14
