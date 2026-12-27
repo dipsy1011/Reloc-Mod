@@ -8,7 +8,8 @@ on:
 jobs:
   build:
     name: Build Reloc (Release, unsigned IPA)
-    runs-on: macos-15
+    # macOS arm64（macos-15 / macos-latest）在高峰期排队过久会被取消，改用 Intel 版 macOS 15  runner
+    runs-on: macos-15-intel
     timeout-minutes: 30
 
     steps:
